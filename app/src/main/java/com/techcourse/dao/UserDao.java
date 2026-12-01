@@ -1,5 +1,6 @@
 package com.techcourse.dao;
 
+import com.interface21.dao.DataAccessException;
 import com.interface21.jdbc.core.JdbcTemplate;
 import com.interface21.jdbc.core.RowMapper;
 import com.techcourse.domain.User;
@@ -39,7 +40,11 @@ public class UserDao {
     }
 
     public void update(final Connection connection, final User user) {
-        jdbcTemplate.update(connection, UPDATE_SQL, user.getAccount(), user.getPassword(), user.getEmail(), user.getId());
+        final int updatedRows = jdbcTemplate.update(
+                connection, UPDATE_SQL, user.getAccount(), user.getPassword(), user.getEmail(), user.getId());
+        if (updatedRows != 1) {
+            throw new DataAccessException("사용자 갱신 결과가 1건이 아닙니다. id=" + user.getId() + ", 갱신 건수=" + updatedRows);
+        }
     }
 
     public List<User> findAll() {
