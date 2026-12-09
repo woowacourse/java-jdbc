@@ -1,6 +1,8 @@
 package com.interface21.jdbc.core;
 
 import com.interface21.dao.DataAccessException;
+import com.interface21.transaction.support.TransactionSynchronizationManager;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -10,6 +12,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -39,6 +42,11 @@ class JdbcTemplateTest {
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
 
         jdbcTemplate = new JdbcTemplate(dataSource);
+    }
+
+    @AfterEach
+    void unbindConnection() {
+        TransactionSynchronizationManager.unbindResource(dataSource);
     }
 
     @Test
@@ -164,10 +172,11 @@ class JdbcTemplateTest {
     }
 
     @Test
-    void updateWithExternalConnection() throws SQLException {
+    void updateWithTransactionBoundConnection() throws SQLException {
+        TransactionSynchronizationManager.bindResource(dataSource, connection);
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        final int affected = jdbcTemplate.update(connection, "update users set password = ? where id = ?",
+        final int affected = jdbcTemplate.update("update users set password = ? where id = ?",
                 "new-password", 1L);
 
         assertThat(affected).isEqualTo(1);
@@ -179,11 +188,12 @@ class JdbcTemplateTest {
     }
 
     @Test
-    void queryForObjectWithExternalConnection() throws SQLException {
+    void queryForObjectWithTransactionBoundConnection() throws SQLException {
+        TransactionSynchronizationManager.bindResource(dataSource, connection);
         when(resultSet.next()).thenReturn(true, false);
         when(resultSet.getString("account")).thenReturn("gugu");
 
-        final String account = jdbcTemplate.queryForObject(connection, "select account from users where id = ?",
+        final String account = jdbcTemplate.queryForObject("select account from users where id = ?",
                 rs -> rs.getString("account"), 1L);
 
         assertThat(account).isEqualTo("gugu");
@@ -194,17 +204,34 @@ class JdbcTemplateTest {
     }
 
     @Test
-    void keepExternalConnectionOpenWhenExecutionFails() throws SQLException {
+    void keepTransactionBoundConnectionOpenWhenExecutionFails() throws SQLException {
+        TransactionSynchronizationManager.bindResource(dataSource, connection);
         final var cause = new SQLException("update failed");
         when(preparedStatement.executeUpdate()).thenThrow(cause);
 
-        assertThatThrownBy(() -> jdbcTemplate.update(connection, "delete from users"))
+        assertThatThrownBy(() -> jdbcTemplate.update("delete from users"))
                 .isInstanceOf(DataAccessException.class)
                 .hasCause(cause);
 
         verify(preparedStatement).close();
         verify(connection, never()).close();
         verify(dataSource, never()).getConnection();
+    }
+
+    @Test
+    void keepsConnectionsSeparateByThreadAndDataSource() throws Exception {
+        final var otherDataSource = mock(DataSource.class);
+        final var otherConnection = mock(Connection.class);
+        TransactionSynchronizationManager.bindResource(dataSource, connection);
+        TransactionSynchronizationManager.bindResource(otherDataSource, otherConnection);
+
+        try (final var executor = Executors.newSingleThreadExecutor()) {
+            assertThat(executor.submit(() -> TransactionSynchronizationManager.getResource(dataSource)).get()).isNull();
+            assertThat(TransactionSynchronizationManager.getResource(dataSource)).isSameAs(connection);
+            assertThat(TransactionSynchronizationManager.getResource(otherDataSource)).isSameAs(otherConnection);
+        } finally {
+            TransactionSynchronizationManager.unbindResource(otherDataSource);
+        }
     }
 
     private void verifyQueryResourcesClosed() throws SQLException {

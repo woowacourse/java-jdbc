@@ -1,6 +1,8 @@
 package com.interface21.jdbc.core;
 
 import com.interface21.dao.DataAccessException;
+import com.interface21.jdbc.CannotGetJdbcConnectionException;
+import com.interface21.jdbc.datasource.DataSourceUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -30,10 +32,6 @@ public class JdbcTemplate {
         return execute(sql, setter, PreparedStatement::executeUpdate);
     }
 
-    public int update(final Connection connection, final String sql, final Object... args) {
-        return execute(connection, sql, createPreparedStatementSetter(args), PreparedStatement::executeUpdate);
-    }
-
     public <T> List<T> query(final String sql, final RowMapper<T> rowMapper, final Object... args) {
         return query(sql, createPreparedStatementSetter(args), rowMapper);
     }
@@ -42,20 +40,12 @@ public class JdbcTemplate {
         return execute(sql, setter, pstmt -> mapRows(pstmt, rowMapper));
     }
 
-    public <T> List<T> query(final Connection connection, final String sql, final RowMapper<T> rowMapper, final Object... args) {
-        return execute(connection, sql, createPreparedStatementSetter(args), pstmt -> mapRows(pstmt, rowMapper));
-    }
-
     public <T> T queryForObject(final String sql, final RowMapper<T> rowMapper, final Object... args) {
         return queryForObject(sql, createPreparedStatementSetter(args), rowMapper);
     }
 
     public <T> T queryForObject(final String sql, final PreparedStatementSetter setter, final RowMapper<T> rowMapper) {
         return singleResult(sql, query(sql, setter, rowMapper));
-    }
-
-    public <T> T queryForObject(final Connection connection, final String sql, final RowMapper<T> rowMapper, final Object... args) {
-        return singleResult(sql, query(connection, sql, rowMapper, args));
     }
 
     private <T> T singleResult(final String sql, final List<T> results) {
@@ -69,22 +59,37 @@ public class JdbcTemplate {
     }
 
     private <T> T execute(final String sql, final PreparedStatementSetter setter, final PreparedStatementCallback<T> action) {
-        try (final Connection connection = dataSource.getConnection()) {
-            return execute(connection, sql, setter, action);
+        log.debug("query : {}", sql);
+
+        try {
+            final Connection connection = DataSourceUtils.getConnection(dataSource);
+            Throwable failure = null;
+            try (final PreparedStatement pstmt = connection.prepareStatement(sql)) {
+                setter.setValues(pstmt);
+                return action.doInPreparedStatement(pstmt);
+            } catch (SQLException | RuntimeException | Error e) {
+                failure = e;
+                throw e;
+            } finally {
+                releaseConnection(connection, failure);
+            }
         } catch (SQLException e) {
             throw new DataAccessException("SQL 실행 중 오류가 발생했습니다. sql : " + sql, e);
+        } catch (CannotGetJdbcConnectionException e) {
+            throw new DataAccessException("SQL 실행 중 오류가 발생했습니다. sql : " + sql, e.getCause());
         }
     }
 
-    private <T> T execute(final Connection connection, final String sql,
-                          final PreparedStatementSetter setter, final PreparedStatementCallback<T> action) {
-        log.debug("query : {}", sql);
-
-        try (final PreparedStatement pstmt = connection.prepareStatement(sql)) {
-            setter.setValues(pstmt);
-            return action.doInPreparedStatement(pstmt);
-        } catch (SQLException e) {
-            throw new DataAccessException("SQL 실행 중 오류가 발생했습니다. sql : " + sql, e);
+    private void releaseConnection(final Connection connection, final Throwable failure) {
+        try {
+            DataSourceUtils.releaseConnection(connection, dataSource);
+        } catch (RuntimeException e) {
+            if (failure == null) {
+                throw e;
+            }
+            if (failure != e) {
+                failure.addSuppressed(e);
+            }
         }
     }
 
